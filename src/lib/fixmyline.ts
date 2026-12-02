@@ -483,3 +483,9 @@ export const SAMPLE_ACTIVITY: Activity[] = [
   { id: "a2", date: "30 Nov 2026, 21:09", text: "Restarted the router as recommended", kind: "fix" },
   { id: "a1", date: "30 Nov 2026, 21:06", text: "Checked line status and data quota", kind: "check" },
 ];
+
+/** Complaint logged straight from the side panel: summary and status come from the line data only. */
+export function complaintFor(s: LineState): { summary: [string, string]; status: TicketStatus } {
+  const d = diagnose(s, "general");
+  return { summary: d.ticketSummary, status: ticketStatusFor(d) };
+}

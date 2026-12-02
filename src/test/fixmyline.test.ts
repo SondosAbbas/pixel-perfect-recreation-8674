@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SCENARIOS, detectIntent, diagnose, newTicketId, ticketStatusFor } from "@/lib/fixmyline";
+import { SCENARIOS, complaintFor, detectIntent, diagnose, newTicketId, ticketStatusFor } from "@/lib/fixmyline";
 
 describe("FixMyLine diagnosis rules", () => {
   it("offline scenario: line disconnected, 132 GB remaining, no area outage", () => {
@@ -49,5 +49,11 @@ describe("FixMyLine diagnosis rules", () => {
       expect(id).toMatch(/^TKT-\d{4}$/);
       expect(existing).not.toContain(id);
     }
+  });
+
+  it("side-panel complaint is escalated for a hardware fault and reviewed otherwise", () => {
+    expect(complaintFor(SCENARIOS.hardware.state).status).toBe("Escalated to Support");
+    expect(complaintFor(SCENARIOS.quota.state).status).toBe("Under Review");
+    expect(complaintFor(SCENARIOS.offline.state).summary[0]).not.toBe("");
   });
 });

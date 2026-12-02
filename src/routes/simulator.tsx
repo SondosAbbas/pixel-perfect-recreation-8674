@@ -24,7 +24,7 @@ export const Route = createFileRoute("/simulator")({
 });
 
 function Simulator() {
-  const { scenario, setScenario, sendMessage } = useAppState();
+  const { scenario, setScenario } = useAppState();
   const navigate = useNavigate();
 
   return (
@@ -76,10 +76,7 @@ function Simulator() {
         </div>
         <Button
           size="lg"
-          onClick={() => {
-            sendMessage(scenario.testPrompt);
-            navigate({ to: "/diagnosis" });
-          }}
+          onClick={() => navigate({ to: "/diagnosis" })}
         >
           <FlaskConical /> Test This Scenario in Smart Diagnosis
         </Button>
