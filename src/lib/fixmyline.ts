@@ -267,13 +267,26 @@ export const tools = {
 
 export type Intent = "disconnect" | "slow" | "outage" | "human" | "general";
 
+/**
+ * Word-boundary regexes (so "download" is not "down", "recharge" is not "charge"),
+ * plus Arabic keywords in separate patterns because \b does not work with Arabic.
+ */
 export function detectIntent(text: string): Intent {
   const t = text.toLowerCase();
-  if (/(bill|invoice|charge|payment|refund|hardware|broken|damaged|red light|replace)/.test(t))
+  if (
+    /\b(bill\w*|invoice|payment|refund|hardware|broken|damaged|red light|replace\w*)\b|\bcharge\w*/.test(t) ||
+    /فاتور|استرداد|بايظ|مكسور|لمبة حمرا/.test(t)
+  )
     return "human";
-  if (/(outage|maintenance|my area|neighbou?r)/.test(t)) return "outage";
-  if (/(slow|speed|lag|buffer)/.test(t)) return "slow";
-  if (/(disconnect|dropped|no internet|offline|not working|cut|down)/.test(t)) return "disconnect";
+  if (/\b(outage|maintenance|my area|neighbou?rs?)\b/.test(t) || /انقطاع|صيانة|منطقتي/.test(t))
+    return "outage";
+  if (/\b(slow\w*|speed|lag(gy|ging)?|buffer\w*)\b/.test(t) || /بطيء|بطئ|بطيئ|تقيل|سرعة/.test(t))
+    return "slow";
+  if (
+    /\b(disconnect\w*|dropped|no internet|offline|not working|cuts?|down)\b/.test(t) ||
+    /فاصل|فصل|قطع|مفيش نت|مش شغال/.test(t)
+  )
+    return "disconnect";
   return "general";
 }
 
@@ -344,14 +357,23 @@ export function diagnose(s: LineState, intent: Intent): Diagnosis {
       ? `No maintenance or outage is active in ${subscriber.region}. `
       : "";
 
-  if (area.status !== "Normal") {
+  // Area issue: blame it only if the line is actually affected, or the user asked about outages.
+  const lineDown = line.status !== "Connected";
+  if (area.status !== "Normal" && (lineDown || intent === "outage")) {
+    const eta = area.eta ?? "(no ETA announced yet)";
     return {
       intent,
       tools: fullChecks,
-      tone: "warn",
-      cause: `There is ${area.status.toLowerCase()} in ${subscriber.region} (${area.detail.toLowerCase()}). Your line is ${line.status.toLowerCase()} because of it — your router and your ${quota.remainingGb} GB quota are not the cause.`,
-      step: `No action needed on your side. Leave the router powered on until work finishes ${area.eta ?? "(no ETA announced yet)"}.`,
-      outcome: `Service returns automatically once the ${area.status.toLowerCase()} ends. If it is still down 30 minutes after the ETA, log a complaint.`,
+      tone: lineDown ? "warn" : "info",
+      cause: lineDown
+        ? `There is ${area.status.toLowerCase()} in ${subscriber.region} (${area.detail.toLowerCase()}). Your line is ${line.status.toLowerCase()} because of it — your router and your ${quota.remainingGb} GB quota are not the cause.`
+        : `There is ${area.status.toLowerCase()} in ${subscriber.region} (${area.detail.toLowerCase()}), but your line is still connected, so it isn't affecting you right now.`,
+      step: lineDown
+        ? `No action needed on your side. Leave the router powered on until work finishes ${eta}.`
+        : `No action needed. Brief interruptions are possible until ${eta}.`,
+      outcome: lineDown
+        ? `Service returns automatically once the ${area.status.toLowerCase()} ends. If it is still down 30 minutes after the ETA, log a complaint.`
+        : "If your connection drops, it returns automatically when the work ends.",
       needsHuman: false,
       ticketSummary: [
         `Service affected by area ${area.status.toLowerCase()} in ${subscriber.region}.`,
@@ -386,6 +408,26 @@ export function diagnose(s: LineState, intent: Intent): Diagnosis {
         "The internet light turns solid within 2–3 minutes and the line shows as connected. If it stays off, log a complaint.",
       needsHuman: false,
       ticketSummary: ["Internet line disconnected and router offline after restart attempt.", facts],
+      checksLabel: fullLabel,
+    };
+  }
+
+  // Unstable line without a router fault (previously fell through to "everything is fine").
+  if (line.status === "Unstable") {
+    const metrics =
+      line.latencyMs === null || line.packetLossPct === null
+        ? ""
+        : ` (${line.latencyMs} ms latency, ${line.packetLossPct}% packet loss)`;
+    return {
+      intent,
+      tools: fullChecks,
+      tone: "warn",
+      cause: `${noOutagePrefix}Your line is unstable${metrics} — ${line.session.toLowerCase()}. No area outage is active, so the problem is on your line or router.`,
+      step: "Restart the router, check the fiber cable is firmly seated, and test again in a few minutes.",
+      outcome:
+        "A stable connection with low packet loss. If it keeps dropping, log a complaint so support can check the line.",
+      needsHuman: false,
+      ticketSummary: ["Unstable line with repeated reconnects reported.", facts],
       checksLabel: fullLabel,
     };
   }
@@ -425,6 +467,25 @@ export function diagnose(s: LineState, intent: Intent): Diagnosis {
     ],
     checksLabel: fullLabel,
   };
+}
+
+/* ---------- optional: grounded prompt if you later connect an LLM ---------- */
+
+/**
+ * Builds a system prompt that limits an LLM to the subscriber's own data.
+ * The LLM only explains the already-computed diagnosis; it never decides the cause.
+ * Call this on the server only.
+ */
+export function buildGroundedPrompt(s: LineState, userText: string): string {
+  const d = diagnose(s, detectIntent(userText));
+  return [
+    "You are FixMyLine, a telecom support assistant.",
+    "Answer ONLY from the subscriber data and diagnosis below. If something is not in them, say you cannot verify it and offer to log a complaint.",
+    "Do not change the diagnosis. Explain it simply, then give the step and the expected outcome.",
+    `Subscriber data: ${JSON.stringify(s)}`,
+    `Diagnosis: ${JSON.stringify({ cause: d.cause, step: d.step, outcome: d.outcome, needsHuman: d.needsHuman })}`,
+    `Customer message: ${userText}`,
+  ].join("\n");
 }
 
 /* ---------- tickets + activity ---------- */
