@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check, Phone, TicketCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Card, PageHeader, Stat, buttonVariants } from "@/components/fx";
 import { useAppState } from "@/lib/app-state";
 import { SUPPORT_CONTACT } from "@/lib/fixmyline";
@@ -36,6 +36,45 @@ function Diagnosis() {
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState("");
   const [ticketId, setTicketId] = useState<string | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const lastScenarioKeyRef = useRef<string | undefined>(scenario?.id ?? scenario?.title);
+
+  const sendLiveContextToFrame = () => {
+    // Post active line telemetry and scenario metadata into the embedded Botpress frame.
+    const targetWindow = iframeRef.current?.contentWindow;
+    if (!targetWindow) return;
+
+    targetWindow.postMessage(
+      {
+        type: "FIXMYLINE_LIVE_CONTEXT",
+        payload: {
+          scenario: {
+            id: scenario?.id,
+            title: scenario?.title,
+          },
+          line,
+        },
+      },
+      "*"
+    );
+  };
+
+  useEffect(() => {
+    const currentScenarioKey = scenario?.id ?? scenario?.title;
+    const scenarioChanged =
+      lastScenarioKeyRef.current !== undefined &&
+      lastScenarioKeyRef.current !== currentScenarioKey;
+
+    lastScenarioKeyRef.current = currentScenarioKey;
+
+    if (scenarioChanged && iframeRef.current) {
+      // Reload the iframe when the selected scenario changes to start a clean chat session.
+      iframeRef.current.src = BOTPRESS_CHAT_URL;
+      return;
+    }
+
+    sendLiveContextToFrame();
+  }, [line, scenario]);
 
   const confirm = () => {
     const lines = summary.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -52,7 +91,9 @@ function Diagnosis() {
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="h-[600px] w-full overflow-hidden rounded-xl border border-primary/30 bg-background shadow-card">
           <iframe
+            ref={iframeRef}
             src={BOTPRESS_CHAT_URL}
+            onLoad={sendLiveContextToFrame}
             title="FixMyLine AI agent chat"
             allow="microphone; clipboard-write"
             className="size-full border-0"
