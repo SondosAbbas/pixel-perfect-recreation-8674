@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Check, Phone, TicketCheck } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Phone, TicketCheck } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, PageHeader, Stat, buttonVariants } from "@/components/fx";
 import { useAppState } from "@/lib/app-state";
 import { SUPPORT_CONTACT } from "@/lib/fixmyline";
@@ -13,14 +13,16 @@ export const Route = createFileRoute("/diagnosis")({
       { title: "Smart Diagnosis — FixMyLine" },
       {
         name: "description",
-        content: "Chat with the live FixMyLine AI agent about your internet, see your line status and log a complaint in one click.",
+        content:
+          "Chat with the live FixMyLine AI agent about your internet, see your line status and log a complaint in one click.",
       },
       { property: "og:title", content: "Smart Diagnosis — FixMyLine" },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
       {
         property: "og:description",
-        content: "Chat with the live FixMyLine AI agent about your internet, see your line status and log a complaint in one click.",
+        content:
+          "Chat with the live FixMyLine AI agent about your internet, see your line status and log a complaint in one click.",
       },
     ],
   }),
@@ -36,49 +38,96 @@ function Diagnosis() {
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState("");
   const [ticketId, setTicketId] = useState<string | null>(null);
+  const [copiedContext, setCopiedContext] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastScenarioKeyRef = useRef<string | undefined>(scenario?.id ?? scenario?.title);
 
+  // Build a deterministic, structured telemetry payload from the active scenario and LineState.
+  const liveTelemetry = useMemo(
+    () => ({
+      scenario: {
+        id: scenario.id,
+        title: scenario.title,
+        blurb: scenario.blurb,
+      },
+      subscriber: line.subscriber,
+      line: line.line,
+      quota: line.quota,
+      area: line.area,
+    }),
+    [line, scenario],
+  );
+
+  // Build a compact plain-text context block for direct paste or fallback prompt injection.
+  const formattedContextSummary = useMemo(() => {
+    const areaInfo =
+      line.area.status === "Normal"
+        ? "Normal (No maintenance or outage)"
+        : `${line.area.status} - ${line.area.detail}${line.area.eta ? ` (ETA: ${line.area.eta})` : ""}`;
+
+    return [
+      `[LIVE LINE CONTEXT]`,
+      `Scenario: ${scenario.title} (${scenario.id})`,
+      `Subscriber: ${line.subscriber.name} | ${line.subscriber.id} | ${line.subscriber.connectionType} | ${line.subscriber.region}`,
+      `Line Status: ${line.line.status} | Router: ${line.line.routerStatus} (${line.line.routerModel}) | Session: ${line.line.session}`,
+      `Metrics: Download ${line.line.downloadMbps} Mbps, Upload ${line.line.uploadMbps} Mbps, Latency ${line.line.latencyMs ?? "N/A"} ms, Packet Loss ${line.line.packetLossPct ?? "N/A"}%`,
+      line.line.faultDetail ? `Fault Detail: ${line.line.faultDetail}` : null,
+      `Quota: ${line.quota.remainingGb}/${line.quota.totalGb} GB remaining | Speed Capped: ${line.quota.speedCapped ? `Yes (${line.quota.cappedSpeedMbps} Mbps)` : "No"} | Renews: ${line.quota.renewsOn}`,
+      `Area Status: ${areaInfo}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }, [line, scenario]);
+
   const sendLiveContextToFrame = () => {
-    // Post active line telemetry and scenario metadata into the embedded Botpress frame.
+    // Broadcast structured telemetry and formatted summary to the embedded Botpress iframe.
     const targetWindow = iframeRef.current?.contentWindow;
     if (!targetWindow) return;
 
     targetWindow.postMessage(
       {
         type: "FIXMYLINE_LIVE_CONTEXT",
-        payload: {
-          scenario: {
-            id: scenario?.id,
-            title: scenario?.title,
-          },
-          line,
-        },
+        payload: liveTelemetry,
+        textSummary: formattedContextSummary,
       },
-      "*"
+      "*",
     );
   };
 
   useEffect(() => {
     const currentScenarioKey = scenario?.id ?? scenario?.title;
     const scenarioChanged =
-      lastScenarioKeyRef.current !== undefined &&
-      lastScenarioKeyRef.current !== currentScenarioKey;
+      lastScenarioKeyRef.current !== undefined && lastScenarioKeyRef.current !== currentScenarioKey;
 
     lastScenarioKeyRef.current = currentScenarioKey;
 
     if (scenarioChanged && iframeRef.current) {
-      // Reload the iframe when the selected scenario changes to start a clean chat session.
+      // Reload the iframe when the scenario changes so the chat starts fresh with the new state.
       iframeRef.current.src = BOTPRESS_CHAT_URL;
       return;
     }
 
     sendLiveContextToFrame();
-  }, [line, scenario]);
+  }, [liveTelemetry, formattedContextSummary, scenario]);
+
+  const handleCopyContext = async () => {
+    try {
+      await navigator.clipboard.writeText(`${formattedContextSummary}\n\n${scenario.testPrompt}`);
+      setCopiedContext(true);
+      setTimeout(() => setCopiedContext(false), 2000);
+    } catch {
+      setCopiedContext(false);
+    }
+  };
 
   const confirm = () => {
-    const lines = summary.split("\n").map((l) => l.trim()).filter(Boolean);
-    setTicketId(logComplaint([lines[0] ?? complaintDraft[0], lines.slice(1).join(" ") || complaintDraft[1]]));
+    const lines = summary
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    setTicketId(
+      logComplaint([lines[0] ?? complaintDraft[0], lines.slice(1).join(" ") || complaintDraft[1]]),
+    );
     setConfirming(false);
   };
 
@@ -108,7 +157,19 @@ function Diagnosis() {
             <Stat label="Router" value={line.line.routerStatus} tone={t.router} />
             <Stat label="Quota left" value={`${line.quota.remainingGb} GB`} tone={t.quota} />
             <Stat label="Area" value={line.area.status} tone={t.area} />
-            <div className="mt-4 grid grid-cols-2 gap-2">
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-3 w-full"
+              onClick={handleCopyContext}
+            >
+              {copiedContext ? <Check className="size-4" /> : <Copy className="size-4" />}
+              {copiedContext ? "Copied Line Context + Prompt" : "Copy Line Context for Chat"}
+            </Button>
+
+            <div className="mt-2 grid grid-cols-2 gap-2">
               <Link to="/simulator" className={buttonVariants({ variant: "outline", size: "sm" })}>
                 Simulator
               </Link>
