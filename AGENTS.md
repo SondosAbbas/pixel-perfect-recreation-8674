@@ -28,3 +28,9 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- All subscriber, scenario, ticket and diagnosis logic lives in `src/lib/fixmyline.ts` as pure functions; pages never compute causes themselves. Why: the assistant must stay deterministic and testable (`src/test/fixmyline.test.ts`).
+- Shared app state (active scenario, chat, tickets, activity) lives in `AppStateProvider` (`src/lib/app-state.tsx`), mounted in `__root.tsx`. Why: every tab must reflect the same data instantly.
+- Shared UI primitives (Button, Card, Badge, Stat, PageHeader) live in `src/components/fx.tsx` and use design tokens from `src/styles.css` only. Why: one consistent dark/orange theme.
