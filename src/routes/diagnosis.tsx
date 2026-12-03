@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Check, Phone, TicketCheck } from "lucide-react";
-import { useState } from "react";
+import { Check, Copy, Phone, TicketCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Card, PageHeader, Stat, buttonVariants } from "@/components/fx";
 import { useAppState } from "@/lib/app-state";
 import { SUPPORT_CONTACT } from "@/lib/fixmyline";
@@ -30,12 +30,65 @@ export const Route = createFileRoute("/diagnosis")({
 const BOTPRESS_CHAT_URL =
   "https://vdk-viber-runtime-prod.bot.botpress.host/edge/?botId=6534c8f7-f248-4e88-a291-ccceaa31cd46";
 
+// Build the context block the agent instructions expect.
+function buildContextBlock(
+  scenarioTitle: string,
+  line: ReturnType<typeof useAppState>["line"],
+) {
+  return [
+    "FIXMYLINE_LIVE_CONTEXT",
+    `Scenario: ${scenarioTitle}`,
+    `Line Status: ${line.line.status}`,
+    `Router: ${line.line.routerStatus}`,
+    `Fault Detail: ${line.line.faultDetail ?? "none"}`,
+    `Quota: ${line.quota.remainingGb} GB of ${line.quota.totalGb} GB remaining, speed capped: ${line.quota.speedCapped}`,
+    `Area Status: ${line.area.status}${line.area.eta ? ` (ETA ${line.area.eta})` : ""}`,
+    `Subscriber: ${line.subscriber.name}, ${line.subscriber.id}, ${line.subscriber.region}`,
+  ].join("\n");
+}
+
 function Diagnosis() {
   const { line, scenario, complaintDraft, logComplaint } = useAppState();
   const t = lineTones(line);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState("");
   const [ticketId, setTicketId] = useState<string | null>(null);
+  const [copiedContext, setCopiedContext] = useState(false);
+
+  const postContextToIframe = () => {
+    iframeRef.current?.contentWindow?.postMessage(
+      {
+        type: "FIXMYLINE_LIVE_CONTEXT",
+        payload: buildContextBlock(scenario.title, line),
+      },
+      "https://vdk-viber-runtime-prod.bot.botpress.host",
+    );
+  };
+
+  useEffect(() => {
+    postContextToIframe();
+  }, [scenario.title, line]);
+
+  const handleCopyLineData = async () => {
+    const text = buildContextBlock(scenario.title, line);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback for restricted clipboard contexts.
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "absolute";
+      textarea.style.left = "-9999px";
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textarea);
+    }
+    setCopiedContext(true);
+    window.setTimeout(() => setCopiedContext(false), 2000);
+  };
 
   const confirm = () => {
     const lines = summary.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -52,6 +105,8 @@ function Diagnosis() {
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="h-[600px] w-full overflow-hidden rounded-xl border border-primary/30 bg-background shadow-card">
           <iframe
+            ref={iframeRef}
+            onLoad={postContextToIframe}
             src={BOTPRESS_CHAT_URL}
             title="FixMyLine AI agent chat"
             allow="microphone; clipboard-write"
@@ -67,7 +122,22 @@ function Diagnosis() {
             <Stat label="Router" value={line.line.routerStatus} tone={t.router} />
             <Stat label="Quota left" value={`${line.quota.remainingGb} GB`} tone={t.quota} />
             <Stat label="Area" value={line.area.status} tone={t.area} />
-            <div className="mt-4 grid grid-cols-2 gap-2">
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mt-4 w-full"
+              onClick={handleCopyLineData}
+            >
+              {copiedContext ? <Check className="size-4" /> : <Copy className="size-4" />}
+              {copiedContext ? "Copied — paste in chat" : "Copy line data"}
+            </Button>
+            <p className="mt-1.5 text-center text-xs text-muted-foreground">
+              Copy and paste into the chat so the agent reads your live line data.
+            </p>
+
+            <div className="mt-3 grid grid-cols-2 gap-2">
               <Link to="/simulator" className={buttonVariants({ variant: "outline", size: "sm" })}>
                 Simulator
               </Link>
